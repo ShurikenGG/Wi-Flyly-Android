@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Wi-Flyly</title>
+<style>
+:root{color-scheme:light dark;--bg:#f3f6fb;--card:#fff;--ink:#0f1b2d;--mute:#5a6b82;--blue:#1f5eff}
+@media(prefers-color-scheme:dark){:root{--bg:#0b1220;--card:#141d2f;--ink:#e8eefc;--mute:#94a6c4;--blue:#7aa2ff}}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif}
+main{max-width:40rem;margin:auto;padding:1.25rem}
+section{background:var(--card);border-radius:12px;padding:1rem;margin-top:1rem}
+h1{margin:0}h2{font-size:1.05rem;margin:0 0 .5rem}
+button{background:var(--blue);color:var(--bg);border:0;border-radius:8px;padding:.6rem 1rem;font:inherit;cursor:pointer}
+input,textarea{box-sizing:border-box;width:100%;font:inherit;padding:.5rem;margin-bottom:.5rem}
+a{color:var(--blue);overflow-wrap:anywhere}progress{width:100%}small{color:var(--mute)}
+</style>
+</head>
+<body>
+<main>
+<h1>Wi-Flyly</h1>
+<small>This page is not encrypted. Use it only on a network you trust.</small>
+<section id="login">
+<h2>Enter the 6-digit code shown on the phone</h2>
+<input id="pin" inputmode="numeric" maxlength="6" autocomplete="off">
+<button id="go">Connect</button> <small id="lerr"></small>
+</section>
+<div id="app" hidden>
+<section><h2>Send to phone</h2><input type="file" id="pick" multiple><div id="ups"></div></section>
+<section><h2>Get from phone</h2><div id="files"></div><button id="refresh">Refresh</button></section>
+<section><h2>Text and links</h2><textarea id="text" rows="4"></textarea>
+<button id="push">Send to phone</button> <button id="pull">Get from phone</button></section>
+</div>
+</main>
+<script>
+/* SHA-256 */
+function Sha256(){
+  const K=new Uint32Array(64),H=new Uint32Array(8),W=new Uint32Array(64),B=new Uint8Array(64);
+  let n=0,len=0;
+  const frac=x=>((x-Math.floor(x))*4294967296)>>>0;
+  for(let c=2,i=0;i<64;c++){let p=true;for(let d=2;d*d<=c;d++)if(c%d===0){p=false;break}
+    if(p){if(i<8)H[i]=frac(Math.sqrt(c));K[i++]=frac(Math.cbrt(c))}}
+  const r=(x,s)=>(x>>>s)|(x<<(32-s));
+  function block(){
+    for(let i=0;i<16;i++)W[i]=(B[4*i]<<24)|(B[4*i+1]<<16)|(B[4*i+2]<<8)|B[4*i+3];
+    for(let i=16;i<64;i++){const a=W[i-15],b=W[i-2];
+      W[i]=W[i-16]+(r(a,7)^r(a,18)^(a>>>3))+W[i-7]+(r(b,17)^r(b,19)^(b>>>10))}
+    let [a,b,c,d,e,f,g,h]=H;
+    for(let i=0;i<64;i++){
+      const t1=(h+(r(e,6)^r(e,11)^r(e,25))+((e&f)^(~e&g))+K[i]+W[i])|0;
+      const t2=((r(a,2)^r(a,13)^r(a,22))+((a&b)^(a&c)^(b&c)))|0;
+      h=g;g=f;f=e;e=(d+t1)>>>0;d=c;c=b;b=a;a=(t1+t2)>>>0}
+    H[0]+=a;H[1]+=b;H[2]+=c;H[3]+=d;H[4]+=e;H[5]+=f;H[6]+=g;H[7]+=h;
+  }
+  this.update=function(data){
+    len+=data.length;let i=0;
+    while(i<data.length){const t=Math.min(64-n,data.length-i);B.set(data.subarray(i,i+t),n);n+=t;i+=t;if(n===64){block();n=0}}
+  };
+  this.hex=function(){
+    const bits=len*8,pad=new Uint8Array((n<56?56:120)-n+8);pad[0]=128;
+    const v=new DataView(pad.buffer);
+    v.setUint32(pad.length-8,Math.floor(bits/4294967296));v.setUint32(pad.length-4,bits>>>0);
+    this.update(pad);
+    return Array.from(H,x=>x.toString(16).padStart(8,'0')).join('');
+  };
+}
+const $=id=>document.getElementById(id);
+const api=(path,opts={})=>fetch(path,{...opts,headers:{'X-WiFlyly':'1',...(opts.headers||{})}});
+const post=(path,body)=>api(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+
+async function login(body){
+  const r=await post('/web/session',body);
+  if(!r.ok){$('lerr').textContent=r.status===429?'Too many tries. Wait a minute.':'Wrong code.';return}
+  history.replaceState(null,'','/');
+  $('login').hidden=true;$('app').hidden=false;list();
+}
+$('go').onclick=()=>login({pin:$('pin').value});
+if(location.hash.length>1)login({token:location.hash.slice(1)});
+
+async function list(){
+  const r=await api('/web/files');if(!r.ok)return;
+  const box=$('files');box.textContent='';
+  const {files}=await r.json();
+  if(!files.length)box.textContent='Nothing shared yet. Choose files on the phone. ';
+  for(const f of files){
+    const a=document.createElement('a');a.href='/web/files/'+f.id;a.download=f.name;
+    a.textContent=f.name+' ('+(f.size/1048576).toFixed(1)+' MB)';
+    const d=document.createElement('div');d.append(a);box.append(d);
+  }
+}
+$('refresh').onclick=list;
+
+function put(url,blob,onProgress){
+  return new Promise((ok,fail)=>{
+    const x=new XMLHttpRequest();x.open('PUT',url);x.setRequestHeader('X-WiFlyly','1');
+    x.upload.onprogress=e=>onProgress(e.loaded);
+    x.onload=()=>x.status===204?ok():fail(new Error('HTTP '+x.status));
+    x.onerror=()=>fail(new Error('Connection lost'));
+    x.send(blob);
+  });
+}
+async function upload(file){
+  const row=document.createElement('div'),label=document.createElement('div'),bar=document.createElement('progress');
+  label.textContent=file.name;bar.max=file.size||1;row.append(label,bar);$('ups').append(row);
+  try{
+    const r=await post('/web/uploads',{name:file.name,size:file.size});
+    if(!r.ok)throw new Error(r.status===507?'Phone storage is full':'HTTP '+r.status);
+    const {id,offset}=await r.json();
+    const start=Date.now();
+    await put('/web/uploads/'+id+'?offset='+offset,file.slice(offset),n=>{
+      bar.value=n;
+      label.textContent=file.name+' '+(n/1048576/Math.max(1,(Date.now()-start)/1000)).toFixed(1)+' MB/s';
+    });
+    const hash=new Sha256();
+    for(let p=0;p<file.size;p+=4194304){
+      hash.update(new Uint8Array(await file.slice(p,p+4194304).arrayBuffer()));
+      label.textContent=file.name+' verifying '+Math.round(p*100/file.size)+'%';
+    }
+    const done=await post('/web/uploads/'+id+'/complete',{sha256:hash.hex()});
+    if(!done.ok)throw new Error('Verification failed');
+    bar.value=bar.max;label.textContent=file.name+' sent and verified';
+  }catch(e){label.textContent=file.name+': '+e.message}
+}
+$('pick').onchange=async e=>{for(const f of e.target.files)await upload(f);e.target.value=''};
+$('push').onclick=()=>post('/web/clipboard',{text:$('text').value});
+$('pull').onclick=async()=>{const r=await api('/web/clipboard');if(r.ok)$('text').value=(await r.json()).text};
+</script>
+</body>
+</html>
